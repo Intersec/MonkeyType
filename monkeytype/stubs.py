@@ -192,6 +192,7 @@ def update_signature_return(
     sig: inspect.Signature,
     return_type: Optional[type] = None,
     yield_type: Optional[type] = None,
+    is_async: bool = False,
     existing_annotation_strategy: ExistingAnnotationStrategy = ExistingAnnotationStrategy.REPLICATE,
 ) -> inspect.Signature:
     """Update return annotation with the supplied types"""
@@ -205,10 +206,14 @@ def update_signature_return(
         # Don't change pre-existing annotations unless asked to
         if existing_annotation_strategy == ExistingAnnotationStrategy.REPLICATE:
             return sig
+    # If the function is async, ignore the yield_type and only consider the
+    # return type.
+    if is_async:
+        anno = return_type
     # NB: We cannot distinguish between functions that explicitly only
     # return None and those that do so implicitly. In the case of generator
     # functions both are typed as Iterator[<yield_type>]
-    if (yield_type is not None) and (
+    elif (yield_type is not None) and (
         (return_type is None) or (return_type == NoneType)
     ):
         anno = make_iterator(yield_type)
@@ -784,7 +789,11 @@ class FunctionDefinition:
             signature, new_arg_types, function.has_self, existing_annotation_strategy
         )
         signature = update_signature_return(
-            signature, return_type, yield_type, existing_annotation_strategy
+            signature,
+            return_type,
+            yield_type,
+            function.is_async,
+            existing_annotation_strategy,
         )
         return FunctionDefinition(
             function.module,
