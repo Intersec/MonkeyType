@@ -222,7 +222,8 @@ def apply_stub_handler(
         confine_new_imports_in_type_checking_block=args.pep_563,
     )
     source_path.write_text(source_with_types)
-    print(source_with_types, file=stdout)
+    if args.print:
+        print(source_with_types, file=stdout)
 
 
 def get_diff(
@@ -389,6 +390,12 @@ qualname format.""",
         default=False,
         help="""Add the "from __future__ import annotation" import at the top
 and keep the newly imported modules inside the "if TYPE_CHECKING" block.""",
+    )
+    apply_parser.add_argument(
+        "--print",
+        action="store_true",
+        default=False,
+        help="""Print the source file generated.""",
     )
     apply_parser.set_defaults(handler=apply_stub_handler)
 
