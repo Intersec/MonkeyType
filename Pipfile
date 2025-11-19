@@ -17,5 +17,7 @@ setuptools_rust = "*"
 libcst = "*"
 importlib_metadata = "*"
 ruff = "*"
+python-lsp-server = "*"
+pylsp-mypy = "*"
 
 [packages]
