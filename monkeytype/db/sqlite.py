@@ -25,8 +25,12 @@ def create_call_trace_table(
         """
         CREATE TABLE IF NOT EXISTS {table} (
           created_at  TEXT,
+          filepath    TEXT,
           module      TEXT,
           qualname    TEXT,
+          kind        INTEGER,
+          signature   BLOB,
+          is_async    BOOLEAN,
           arg_types   TEXT,
           return_type TEXT,
           yield_type  TEXT);
@@ -52,7 +56,8 @@ def make_query(
 ) -> ParameterizedQuery:
     raw_query = """
     SELECT
-        module, qualname, arg_types, return_type, yield_type
+        filepath, module, qualname, kind, signature, is_async, arg_types,
+        return_type, yield_type
     FROM {table}
     WHERE
         module == ?
@@ -63,7 +68,8 @@ def make_query(
         values.append(qualname)
     raw_query += """
     GROUP BY
-        module, qualname, arg_types, return_type, yield_type
+        filepath, module, qualname, kind, signature, is_async, arg_types,
+        return_type, yield_type
     ORDER BY date(created_at) DESC
     LIMIT ?
     """
@@ -88,8 +94,12 @@ class SQLiteStore(CallTraceStore):
             values.append(
                 (
                     datetime.datetime.now(),
+                    row.filepath,
                     row.module,
                     row.qualname,
+                    row.kind,
+                    row.signature,
+                    row.is_async,
                     row.arg_types,
                     row.return_type,
                     row.yield_type,
@@ -97,8 +107,11 @@ class SQLiteStore(CallTraceStore):
             )
         with self.conn:
             self.conn.executemany(
-                "INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?)".format(
-                    table=self.table
+                (
+                    "INSERT INTO {table} VALUES "
+                    "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                ).format(
+                    table=self.table,
                 ),
                 values,
             )

@@ -5,6 +5,7 @@
 # LICENSE file in the root directory of this source tree.
 import json
 import logging
+import pickle
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, TypeVar
 
 from mypy_extensions import TypedDict
@@ -12,9 +13,9 @@ from mypy_extensions import TypedDict
 from monkeytype.compat import is_any, is_generic, is_union, qualname_of_generic
 from monkeytype.db.base import CallTraceThunk
 from monkeytype.exceptions import InvalidTypeError
-from monkeytype.tracing import CallTrace
+from monkeytype.tracing import CallTrace, FunctionDefinition, FunctionKind
 from monkeytype.typing import NoneType, NotImplementedType, is_typed_dict, mappingproxy
-from monkeytype.util import get_func_in_module, get_name_in_module
+from monkeytype.util import get_name_in_module
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +117,7 @@ def type_from_dict(d: TypeDict) -> type:
         raise InvalidTypeError(
             f"Attribute specified by '{qualname}' in module '{module}' "
             f"is of type {type(typ)}, not type."
-        )
+)
     elem_type_dicts = d.get("elem_types")
     if elem_type_dicts is not None and is_generic(typ):
         elem_types = tuple(type_from_dict(e) for e in elem_type_dicts)
@@ -177,45 +178,73 @@ class CallTraceRow(CallTraceThunk):
 
     def __init__(
         self,
+        filepath: str,
         module: str,
         qualname: str,
+        kind: int,
+        signature: bytes,
+        is_async: bool,
         arg_types: str,
         return_type: Optional[str],
         yield_type: Optional[str],
     ) -> None:
+        self.filepath = filepath
         self.module = module
         self.qualname = qualname
+        self.kind = kind
+        self.signature = signature
+        self.is_async = is_async
         self.arg_types = arg_types
         self.return_type = return_type
         self.yield_type = yield_type
 
     @classmethod
     def from_trace(cls: Type[CallTraceRowT], trace: CallTrace) -> CallTraceRowT:
-        module = trace.func.__module__
-        qualname = trace.func.__qualname__
+        filepath = trace.func.filepath
+        module = trace.func.module
+        qualname = trace.func.qualname
+        kind = trace.func.kind.value
+        signature = pickle.dumps(trace.func.signature)
+        is_async = trace.func.is_async
         arg_types = arg_types_to_json(trace.arg_types)
         return_type = maybe_encode_type(type_to_json, trace.return_type)
         yield_type = maybe_encode_type(type_to_json, trace.yield_type)
-        return cls(module, qualname, arg_types, return_type, yield_type)
+        return cls(filepath, module, qualname, kind, signature, is_async,
+                   arg_types, return_type, yield_type)
 
     def to_trace(self) -> CallTrace:
-        function = get_func_in_module(self.module, self.qualname)
+        func = FunctionDefinition(
+            filepath=self.filepath,
+            module=self.module,
+            qualname=self.qualname,
+            kind=FunctionKind(self.kind),
+            signature=pickle.loads(self.signature),
+            is_async=self.is_async,
+        )
         arg_types = arg_types_from_json(self.arg_types)
         return_type = maybe_decode_type(type_from_json, self.return_type)
         yield_type = maybe_decode_type(type_from_json, self.yield_type)
-        return CallTrace(function, arg_types, return_type, yield_type)
+        return CallTrace(func, arg_types, return_type, yield_type)
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, CallTraceRow):
             return (
+                self.filepath,
                 self.module,
                 self.qualname,
+                self.kind,
+                self.signature,
+                self.is_async,
                 self.arg_types,
                 self.return_type,
                 self.yield_type,
             ) == (
+                other.filepath,
                 other.module,
                 other.qualname,
+                other.kind,
+                other.signature,
+                other.is_async,
                 other.arg_types,
                 other.return_type,
                 other.yield_type,
@@ -234,4 +263,4 @@ def serialize_traces(traces: Iterable[CallTrace]) -> Iterable[CallTraceRow]:
         try:
             yield CallTraceRow.from_trace(trace)
         except Exception:
-            logger.exception("Failed to serialize trace")
+            logger.exception("Failed to serialize trace %s", trace)

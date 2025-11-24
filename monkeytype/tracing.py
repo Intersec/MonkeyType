@@ -3,6 +3,8 @@
 #
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
+import asyncio
+import enum
 import inspect
 import logging
 import opcode
@@ -10,14 +12,84 @@ import random
 import sys
 from abc import ABCMeta, abstractmethod
 from contextlib import contextmanager
+from pathlib import Path
 from types import CodeType, FrameType
-from typing import Any, Callable, Dict, Iterator, Optional, Union, cast
+from typing import Any, Callable, Dict, Iterator, NamedTuple, Optional, Union, cast
 
 from monkeytype.compat import cached_property
 from monkeytype.typing import get_type
-from monkeytype.util import get_func_fqname
 
 logger = logging.getLogger(__name__)
+
+
+class FunctionKind(enum.Enum):
+    MODULE = 0
+    CLASS = 1
+    INSTANCE = 2
+    STATIC = 3
+    # Properties are really instance methods, but this is fine for now...
+    PROPERTY = 4
+    DJANGO_CACHED_PROPERTY = 5
+
+
+class FunctionDefinition:
+    _KIND_WITH_SELF = {
+        FunctionKind.CLASS,
+        FunctionKind.INSTANCE,
+        FunctionKind.PROPERTY,
+        FunctionKind.DJANGO_CACHED_PROPERTY,
+    }
+
+    def __init__(
+        self,
+        filepath: str,
+        module: str,
+        qualname: str,
+        kind: FunctionKind,
+        signature: inspect.Signature,
+        is_async: bool = False,
+    ) -> None:
+        self.filepath = filepath
+        self.module = module
+        self.qualname = qualname
+        self.kind = kind
+        self.signature = signature
+        self.is_async = is_async
+
+    @property
+    def has_self(self) -> bool:
+        return self.kind in self._KIND_WITH_SELF
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, self.__class__):
+            return self.__dict__ == other.__dict__
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return "FunctionDefinition('%s', '%s', '%s', %s, %s, %s)" % (
+            self.filepath,
+            self.module,
+            self.qualname,
+            self.kind,
+            self.signature,
+            self.is_async,
+        )
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.filepath,
+                self.module,
+                self.qualname,
+                self.kind,
+                self.signature,
+                self.is_async,
+            )
+        )
+
+    @property
+    def funcname(self) -> str:
+        return self.module + '.' + self.qualname
 
 
 class CallTrace:
@@ -25,7 +97,7 @@ class CallTrace:
 
     def __init__(
         self,
-        func: Callable[..., Any],
+        func: FunctionDefinition,
         arg_types: Dict[str, type],
         return_type: Optional[type] = None,
         yield_type: Optional[type] = None,
@@ -75,7 +147,7 @@ class CallTrace:
 
     @property
     def funcname(self) -> str:
-        return get_func_fqname(self.func)
+        return self.func.funcname
 
 
 class CallTraceLogger(metaclass=ABCMeta):
@@ -96,7 +168,12 @@ class CallTraceLogger(metaclass=ABCMeta):
         pass
 
 
-def get_func_in_mro(obj: Any, code: CodeType) -> Optional[Callable[..., Any]]:
+class FuncWithKind(NamedTuple):
+    func: Callable[..., Any]
+    kind: FunctionKind
+
+
+def get_func_in_mro(obj: Any, code: CodeType, def_kind: FunctionKind) -> Optional[FuncWithKind]:
     """Attempt to find a function in a side-effect free way.
 
     This looks in obj's mro manually and does not invoke any descriptors.
@@ -106,24 +183,31 @@ def get_func_in_mro(obj: Any, code: CodeType) -> Optional[Callable[..., Any]]:
     val = inspect.getattr_static(obj, code.co_name, None)
     if val is None:
         return None
-    if isinstance(val, (classmethod, staticmethod)):
+    if isinstance(val, classmethod):
         cand = val.__func__
+        kind = FunctionKind.CLASS
+    elif isinstance(val, staticmethod):
+        cand = val.__func__
+        kind = FunctionKind.STATIC
     elif isinstance(val, property) and (val.fset is None) and (val.fdel is None):
         cand = cast(Callable[..., Any], val.fget)
+        kind = FunctionKind.PROPERTY
     elif cached_property and isinstance(val, cached_property):
         cand = val.func
+        kind = FunctionKind.DJANGO_CACHED_PROPERTY
     else:
         cand = cast(Callable[..., Any], val)
-    return _has_code(cand, code)
+        kind = def_kind
+    return _has_code(cand, code, kind)
 
 
 def _has_code(
-    func: Optional[Callable[..., Any]], code: CodeType
-) -> Optional[Callable[..., Any]]:
+    func: Optional[Callable[..., Any]], code: CodeType, kind: FunctionKind,
+) -> Optional[FuncWithKind]:
     while func is not None:
         func_code = getattr(func, "__code__", None)
         if func_code is code:
-            return func
+            return FuncWithKind(func=func, kind=kind)
         # Attempt to find the decorated function
         func = getattr(func, "__wrapped__", None)
     return None
@@ -140,39 +224,68 @@ def get_locals_from_previous_frames(frame: FrameType) -> Iterator[Any]:
         yield from previous_frame.f_locals.values()
 
 
-def get_func(frame: FrameType) -> Optional[Callable[..., Any]]:
+class FilepathAndFunc(NamedTuple):
+    filepath: str
+    func: Callable[..., Any]
+    kind: FunctionKind
+
+
+def get_func(frame: FrameType) -> Optional[FuncWithKind]:
     """Return the function whose code object corresponds to the supplied stack frame."""
     code = frame.f_code
     if code.co_name is None:
         return None
     # First, try to find the function in globals
     cand = frame.f_globals.get(code.co_name, None)
-    func = _has_code(cand, code)
+    func_kind = _has_code(cand, code, FunctionKind.MODULE)
     # If that failed, as will be the case with class and instance methods, try
     # to look up the function from the first argument. In the case of class/instance
     # methods, this should be the class (or an instance of the class) on which our
     # method is defined.
-    if func is None and code.co_argcount >= 1:
+    if func_kind is None and code.co_argcount >= 1:
         first_arg = frame.f_locals.get(code.co_varnames[0])
-        func = get_func_in_mro(first_arg, code)
+        func_kind = get_func_in_mro(first_arg, code, FunctionKind.INSTANCE)
     # If we still can't find the function, as will be the case with static methods,
     # try looking at classes in global scope.
-    if func is None:
+    if func_kind is None:
         for v in frame.f_globals.values():
             if not isinstance(v, type):
                 continue
-            func = get_func_in_mro(v, code)
-            if func is not None:
+            func_kind = get_func_in_mro(v, code, FunctionKind.INSTANCE)
+            if func_kind is not None:
                 break
     # If we still can't find the function, try looking at the locals of all previous frames.
-    if func is None:
+    if func_kind is None:
         for v in get_locals_from_previous_frames(frame):
             if not callable(v):
                 continue
-            func = _has_code(v, code)
-            if func is not None:
+            func_kind = _has_code(v, code, FunctionKind.MODULE)
+            if func_kind is not None:
                 break
-    return func
+
+    return func_kind
+
+
+def get_filepath(frame: FrameType) -> Optional[str]:
+    filepath: Optional[str] = frame.f_globals.get('__file__')
+    if filepath is not None:
+        # Prefer '__file__' variable that can be manually set in some cases to
+        # the correct expected value (behave).
+        return filepath
+
+    filepath = frame.f_code.co_filename
+    return filepath
+
+
+def get_filepath_and_func(frame: FrameType) -> Optional[FilepathAndFunc]:
+    func_kind = get_func(frame)
+    if func_kind is None:
+        return None
+    filepath = get_filepath(frame)
+    if filepath is None:
+        return None
+    return FilepathAndFunc(filepath=filepath, func=func_kind.func,
+                           kind=func_kind.kind)
 
 
 RETURN_VALUE_OPCODE = opcode.opmap["RETURN_VALUE"]
@@ -212,24 +325,26 @@ class CallTracer:
         self.logger = logger
         self.traces: Dict[FrameType, CallTrace] = {}
         self.sample_rate = sample_rate
-        self.cache: Dict[CodeType, Optional[Callable[..., Any]]] = {}
+        self.cache: Dict[CodeType, Optional[FilepathAndFunc]] = {}
         self.should_trace = code_filter
         self.max_typed_dict_size = max_typed_dict_size
 
-    def _get_func(self, frame: FrameType) -> Optional[Callable[..., Any]]:
+    def _get_filepath_and_func(self, frame: FrameType) -> Optional[FilepathAndFunc]:
         code = frame.f_code
         if code not in self.cache:
-            self.cache[code] = get_func(frame)
+            self.cache[code] = get_filepath_and_func(frame)
         return self.cache[code]
 
     def handle_call(self, frame: FrameType) -> None:
         if self.sample_rate and random.randrange(self.sample_rate) != 0:
             return
-        func = self._get_func(frame)
-        if func is None:
+        filepath_and_func = self._get_filepath_and_func(frame)
+        if filepath_and_func is None:
             return
+        filepath, func, kind = filepath_and_func
+        qualname = func.__qualname__
 
-        if '<locals>' in func.__qualname__:
+        if '<locals>' in qualname:
             # Nested functions or class methods cannot be typed in stubs.
             # We should ignore them.
             return
@@ -247,7 +362,21 @@ class CallTracer:
                 arg_types[name] = get_type(
                     frame.f_locals[name], max_typed_dict_size=self.max_typed_dict_size
                 )
-        self.traces[frame] = CallTrace(func, arg_types)
+
+        module = func.__module__
+        if module is None or module == '__main__':
+            # In the case where `func.__module__` is None (for dynamic
+            # modules), or '__main__', use the filename instead as the module
+            # to still be able to record the trace.
+            module = Path(filepath).stem
+
+        signature = inspect.Signature.from_callable(func)
+        is_async = asyncio.iscoroutinefunction(func)
+        function = FunctionDefinition(
+            filepath, module, qualname, kind, signature, is_async,
+        )
+
+        self.traces[frame] = CallTrace(function, arg_types)
 
     def handle_return(self, frame: FrameType, arg: Any) -> None:
         # In the case of a 'return' event, arg contains the return value, or
@@ -286,7 +415,7 @@ class CallTracer:
             else:
                 logger.error("Cannot handle event %s", event)
         except Exception:
-            logger.exception("Failed collecting trace")
+            logger.exception("Failed collecting trace %s", frame)
         return self
 
 

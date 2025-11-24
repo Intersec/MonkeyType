@@ -3,16 +3,30 @@
 #
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
+import asyncio
 import inspect
 import os
 from types import FrameType
 from typing import (
     Any,
+    Callable,
+    Dict,
     List,
     Optional,
 )
 
 from monkeytype.compat import cached_property
+from monkeytype.tracing import (
+    CallTrace,
+    FunctionDefinition,
+    FunctionKind,
+)
+from monkeytype.stubs import (
+    ExistingAnnotationStrategy,
+    FunctionDefinitionTraced,
+    extend_func_traced_types,
+)
+from monkeytype.util import get_name_in_module
 
 
 class Dummy:
@@ -82,3 +96,70 @@ def smartcov_paths_hook(paths: List[str]) -> List[str]:
         for path
         in paths
     ]
+
+
+def function_kind_from_callable(func: Callable[..., Any]) -> FunctionKind:
+    func_or_desc = get_name_in_module(
+        func.__module__, func.__qualname__, inspect.getattr_static
+    )
+    if isinstance(func_or_desc, classmethod):
+        return FunctionKind.CLASS
+    elif isinstance(func_or_desc, staticmethod):
+        return FunctionKind.STATIC
+    elif isinstance(func_or_desc, property):
+        return FunctionKind.PROPERTY
+    elif cached_property and isinstance(func_or_desc, cached_property):
+        return FunctionKind.DJANGO_CACHED_PROPERTY
+
+    qualname_parts = func.__qualname__.split('.')
+    if len(qualname_parts) <= 1 or qualname_parts[-2] == '<locals>':
+        # Top or nested level function
+        return FunctionKind.MODULE
+
+    return FunctionKind.INSTANCE
+
+
+def function_definition_from_callable(
+    filepath: str,
+    func: Callable[..., Any],
+) -> FunctionDefinition:
+    module = func.__module__
+    qualname = func.__qualname__
+    kind = function_kind_from_callable(func)
+    signature = inspect.Signature.from_callable(func)
+    is_async = asyncio.iscoroutinefunction(func)
+    return FunctionDefinition(
+        filepath, module, qualname, kind, signature, is_async,
+    )
+
+def function_definition_traced_from_callable(
+    filepath: str,
+    func: Callable[..., Any],
+) -> FunctionDefinitionTraced:
+    function = function_definition_from_callable(filepath, func)
+    return FunctionDefinitionTraced(**function.__dict__)
+
+
+def function_definition_from_callable_and_traced_types(
+    filepath: str,
+    func: Callable[..., Any],
+    arg_types: Dict[str, type],
+    return_type: Optional[type],
+    yield_type: Optional[type],
+    existing_annotation_strategy: ExistingAnnotationStrategy = ExistingAnnotationStrategy.REPLICATE,
+) -> FunctionDefinitionTraced:
+    function = function_definition_from_callable(filepath, func)
+    return extend_func_traced_types(function, arg_types, return_type,
+                                    yield_type, existing_annotation_strategy)
+
+
+def calltrace_from_callable(
+    filepath: str,
+    func: Callable[..., Any],
+    arg_types: Dict[str, type],
+    return_type: Optional[type] = None,
+    yield_type: Optional[type] = None,
+) -> CallTrace:
+    function = function_definition_from_callable(filepath, func)
+    return CallTrace(function, arg_types, return_type, yield_type)
+

@@ -26,11 +26,11 @@ from monkeytype.db.sqlite import (
     SQLiteStore,
     )
 from monkeytype.exceptions import MonkeyTypeError
-from monkeytype.tracing import CallTrace
 from monkeytype.typing import NoneType
 
 from .testmodule import Foo
 from .test_tracing import trace_calls
+from .util import calltrace_from_callable
 
 
 def func_foo():
@@ -119,8 +119,8 @@ def stderr():
 
 def test_generate_stub(store, db_file, stdout, stderr):
     traces = [
-        CallTrace(func, {'a': int, 'b': str}, NoneType),
-        CallTrace(func2, {'a': int, 'b': int}, NoneType),
+        calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
+        calltrace_from_callable(__file__, func2, {'a': int, 'b': int}, NoneType),
     ]
     store.add(traces)
     ret = cli.main(['stub', func.__module__], stdout, stderr)
@@ -136,7 +136,7 @@ def func2(a: int, b: int) -> None: ...
 
 def test_print_stub_ignore_existing_annotations(store, db_file, stdout, stderr):
     traces = [
-        CallTrace(func_anno, {'a': int, 'b': int}, int),
+        calltrace_from_callable(__file__, func_anno, {'a': int, 'b': int}, int),
     ]
     store.add(traces)
     with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
@@ -151,8 +151,8 @@ def test_print_stub_ignore_existing_annotations(store, db_file, stdout, stderr):
 
 def test_get_diff(store, db_file, stdout, stderr):
     traces = [
-        CallTrace(func_anno, {'a': int, 'b': int}, int),
-        CallTrace(func_anno2, {'a': str, 'b': str}, None),
+        calltrace_from_callable(__file__, func_anno, {'a': int, 'b': int}, int),
+        calltrace_from_callable(__file__, func_anno2, {'a': str, 'b': str}, None),
     ]
     store.add(traces)
     with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
@@ -169,14 +169,14 @@ def test_get_diff(store, db_file, stdout, stderr):
 
 def test_get_diff2(store, db_file, stdout, stderr):
     traces = [
-        CallTrace(super_long_function_with_long_params, {
+        calltrace_from_callable(__file__, super_long_function_with_long_params, {
             'long_param1': str,
             'long_param2': str,
             'long_param3': int,
             'long_param4': str,
             'long_param5': int,
         }, None),
-        CallTrace(func_anno, {'a': int, 'b': int}, int),
+        calltrace_from_callable(__file__, func_anno, {'a': int, 'b': int}, int),
     ]
     store.add(traces)
     with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
@@ -220,7 +220,7 @@ def test_no_traces(store, db_file, stdout, stderr, arg, error):
 
 def test_display_list_of_modules(store, db_file, stdout, stderr):
     traces = [
-        CallTrace(func, {'a': int, 'b': str}, NoneType),
+        calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
     ]
     store.add(traces)
     with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
@@ -245,11 +245,11 @@ def test_display_list_of_modules_no_modules(store, db_file, stdout, stderr):
 
 def test_display_sample_count(stderr):
     traces = [
-        CallTrace(func, {'a': int, 'b': str}, NoneType),
-        CallTrace(func, {'a': str, 'b': str}, NoneType),
-        CallTrace(func2, {'a': str, 'b': int}, NoneType),
-        CallTrace(func2, {'a': int, 'b': str}, NoneType),
-        CallTrace(func2, {'a': str, 'b': int}, NoneType)
+        calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
+        calltrace_from_callable(__file__, func, {'a': str, 'b': str}, NoneType),
+        calltrace_from_callable(__file__, func2, {'a': str, 'b': int}, NoneType),
+        calltrace_from_callable(__file__, func2, {'a': int, 'b': str}, NoneType),
+        calltrace_from_callable(__file__, func2, {'a': str, 'b': int}, NoneType)
     ]
     cli.display_sample_count(traces, stderr)
     expected = """Annotation for tests.test_cli.func based on 2 call trace(s).
@@ -260,8 +260,8 @@ Annotation for tests.test_cli.func2 based on 3 call trace(s).
 
 def test_display_sample_count_from_cli(store, db_file, stdout, stderr):
     traces = [
-        CallTrace(func, {'a': int, 'b': str}, NoneType),
-        CallTrace(func2, {'a': int, 'b': int}, NoneType),
+        calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
+        calltrace_from_callable(__file__, func2, {'a': int, 'b': int}, NoneType),
     ]
     store.add(traces)
     with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
@@ -275,8 +275,8 @@ Annotation for tests.test_cli.func2 based on 1 call trace(s).
 
 def test_quiet_failed_traces(store, db_file, stdout, stderr):
     traces = [
-        CallTrace(func, {'a': int, 'b': str}, NoneType),
-        CallTrace(func2, {'a': int, 'b': int}, NoneType),
+        calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
+        calltrace_from_callable(__file__, func2, {'a': int, 'b': int}, NoneType),
     ]
     store.add(traces)
     with mock.patch("monkeytype.encoding.CallTraceRow.to_trace", side_effect=MonkeyTypeError("the-trace")):
@@ -287,8 +287,8 @@ def test_quiet_failed_traces(store, db_file, stdout, stderr):
 
 def test_verbose_failed_traces(store, db_file, stdout, stderr):
     traces = [
-        CallTrace(func, {'a': int, 'b': str}, NoneType),
-        CallTrace(func2, {'a': int, 'b': int}, NoneType),
+        calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
+        calltrace_from_callable(__file__, func2, {'a': int, 'b': int}, NoneType),
     ]
     store.add(traces)
     with mock.patch("monkeytype.encoding.CallTraceRow.to_trace", side_effect=MonkeyTypeError("the-trace")):
@@ -297,7 +297,7 @@ def test_verbose_failed_traces(store, db_file, stdout, stderr):
     assert ret == 0
 
 
-def test_cli_context_manager_activated(capsys, stdout, stderr):
+def test_cli_context_manager_activated(store, db_file, capsys, stdout, stderr):
     ret = cli.main(['-c', f'{__name__}:LoudContextConfig()', 'stub', 'some.module'], stdout, stderr)
     out, err = capsys.readouterr()
     assert out == "IN SETUP: stub\nIN TEARDOWN: stub\n"
@@ -358,7 +358,8 @@ def my_test_function(a, b):
             f.write(src)
         with mock.patch('sys.path', sys.path + [tempdir]):
             import my_test_module as mtm
-            traces = [CallTrace(mtm.my_test_function, {'a': int, 'b': str}, NoneType)]
+            traces = [calltrace_from_callable(__file__, mtm.my_test_function,
+                                          {'a': int, 'b': str}, NoneType)]
             store.add(traces)
             with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
                 ret = cli.main(['apply', 'my_test_module', '--print'], stdout, stderr)

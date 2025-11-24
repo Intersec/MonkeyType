@@ -37,6 +37,7 @@ from monkeytype.stubs import (
     FunctionDefinition,
     FunctionStub,
     FunctionKind,
+    FunctionDefinitionTraced,
     ImportBlockStub,
     ImportMap,
     ModuleStub,
@@ -51,10 +52,16 @@ from monkeytype.stubs import (
     update_signature_args,
     update_signature_return,
 )
-from monkeytype.tracing import CallTrace
 from monkeytype.typing import NoneType, make_typed_dict
 from mypy_extensions import TypedDict
-from .util import Dummy
+from .util import (
+    Dummy,
+    calltrace_from_callable,
+    function_definition_from_callable,
+    function_definition_from_callable_and_traced_types,
+    function_definition_traced_from_callable,
+    function_kind_from_callable,
+)
 
 UserId = NewType('UserId', int)
 T = TypeVar("T")
@@ -344,7 +351,7 @@ class TestFunctionStub:
 
 
 def _func_stub_from_callable(func: Callable, strip_modules: List[str] = None):
-    kind = FunctionKind.from_callable(func)
+    kind = function_kind_from_callable(func)
     sig = Signature.from_callable(func)
     return FunctionStub(func.__name__, sig, kind, strip_modules)
 
@@ -647,7 +654,8 @@ class TestModuleStub:
         assert mod_stub.render() == expected
 
     def test_render_nested_typed_dict(self):
-        function = FunctionDefinition.from_callable_and_traced_types(
+        function = function_definition_from_callable_and_traced_types(
+            __file__,
             Dummy.an_instance_method,
             {
                 'foo': make_typed_dict(required_fields={
@@ -684,7 +692,8 @@ class TestModuleStub:
         assert build_module_stubs(entries)['tests.util'].render() == expected
 
     def test_render_return_typed_dict(self):
-        function = FunctionDefinition.from_callable_and_traced_types(
+        function = function_definition_from_callable_and_traced_types(
+            __file__,
             Dummy.an_instance_method,
             {
                 'foo': int,
@@ -712,7 +721,8 @@ class TestModuleStub:
         assert build_module_stubs(entries)['tests.util'].render() == expected
 
     def test_render_yield_typed_dict(self):
-        function = FunctionDefinition.from_callable_and_traced_types(
+        function = function_definition_from_callable_and_traced_types(
+            __file__,
             Dummy.an_instance_method,
             {
                 'foo': int,
@@ -744,7 +754,8 @@ class TestModuleStub:
         assert build_module_stubs(entries)['tests.util'].render() == expected
 
     def test_render_typed_dict_in_list(self):
-        function = FunctionDefinition.from_callable_and_traced_types(
+        function = function_definition_from_callable_and_traced_types(
+            __file__,
             Dummy.an_instance_method,
             {
                 'foo': List[make_typed_dict(required_fields={'a': int})],
@@ -770,7 +781,8 @@ class TestModuleStub:
         assert build_module_stubs(entries)['tests.util'].render() == expected
 
     def test_render_typed_dict_base_and_subclass(self):
-        function = FunctionDefinition.from_callable_and_traced_types(
+        function = function_definition_from_callable_and_traced_types(
+            __file__,
             Dummy.an_instance_method,
             {
                 'foo': make_typed_dict(required_fields={'a': int}, optional_fields={'b': str}),
@@ -799,7 +811,8 @@ class TestModuleStub:
 
     def test_render_return_empty_tuple(self):
         """Regression test for #190."""
-        function = FunctionDefinition.from_callable_and_traced_types(
+        function = function_definition_from_callable_and_traced_types(
+            __file__,
             Dummy.an_instance_method,
             {
                 'foo': int,
@@ -825,10 +838,10 @@ class TestModuleStub:
 class TestBuildModuleStubs:
     def test_build_module_stubs(self):
         entries = [
-            FunctionDefinition.from_callable(Dummy.a_static_method),
-            FunctionDefinition.from_callable(Dummy.a_class_method.__func__),
-            FunctionDefinition.from_callable(Dummy.an_instance_method),
-            FunctionDefinition.from_callable(simple_add),
+            function_definition_traced_from_callable(__file__, Dummy.a_static_method),
+            function_definition_traced_from_callable(__file__, Dummy.a_class_method.__func__),
+            function_definition_traced_from_callable(__file__, Dummy.an_instance_method),
+            function_definition_traced_from_callable(__file__, simple_add),
         ]
         simple_add_stub = _func_stub_from_callable(simple_add)
         to_strip = ['typing']
@@ -846,7 +859,8 @@ class TestBuildModuleStubs:
         assert build_module_stubs(entries) == expected
 
     def test_build_module_stubs_typed_dict_parameter(self):
-        function = FunctionDefinition.from_callable_and_traced_types(
+        function = function_definition_from_callable_and_traced_types(
+            __file__,
             Dummy.an_instance_method,
             {
                 'foo': make_typed_dict(required_fields={'a': int, 'b': str}),
@@ -869,12 +883,12 @@ def untyped_helper(x, y):
 class TestStubIndexBuilder:
     def test_ignore_non_matching_functions(self):
         b = StubIndexBuilder('foo.bar', max_typed_dict_size=0)
-        b.log(CallTrace(untyped_helper, {'x': int, 'y': str}))
+        b.log(calltrace_from_callable(__file__, untyped_helper, {'x': int, 'y': str}))
         assert len(b.index) == 0
 
     def test_build_index(self):
         idxb = StubIndexBuilder('tests', max_typed_dict_size=0)
-        idxb.log(CallTrace(untyped_helper, {'x': int, 'y': str}, str))
+        idxb.log(calltrace_from_callable(__file__, untyped_helper, {'x': int, 'y': str}, str))
         sig = Signature.from_callable(untyped_helper)
         sig = sig.replace(
             parameters=[
@@ -1077,7 +1091,7 @@ class TestFunctionKind:
         cases,
     )
     def test_from_callable(self, func, expected):
-        assert FunctionKind.from_callable(func) == expected
+        assert function_kind_from_callable(func) == expected
 
 
 class TestFunctionDefinition:
@@ -1096,33 +1110,34 @@ class TestFunctionDefinition:
         cases,
     )
     def test_has_self(self, func, expected):
-        defn = FunctionDefinition.from_callable(func)
+        defn = function_definition_from_callable(__file__, func)
         assert defn.has_self == expected
 
     cases = [
         (Dummy.a_static_method, FunctionDefinition(
-            'tests.util', 'Dummy.a_static_method', FunctionKind.STATIC,
+            __file__, 'tests.util', 'Dummy.a_static_method', FunctionKind.STATIC,
             Signature.from_callable(Dummy.a_static_method))),
         (Dummy.a_class_method.__func__, FunctionDefinition(
-            'tests.util', 'Dummy.a_class_method', FunctionKind.CLASS,
+            __file__, 'tests.util', 'Dummy.a_class_method', FunctionKind.CLASS,
             Signature.from_callable(Dummy.a_class_method.__func__))),
         (Dummy.an_instance_method, FunctionDefinition(
-            'tests.util', 'Dummy.an_instance_method', FunctionKind.INSTANCE,
+            __file__, 'tests.util', 'Dummy.an_instance_method', FunctionKind.INSTANCE,
             Signature.from_callable(Dummy.an_instance_method))),
         (Dummy.a_property.fget, FunctionDefinition(
-            'tests.util', 'Dummy.a_property', FunctionKind.PROPERTY,
+            __file__, 'tests.util', 'Dummy.a_property', FunctionKind.PROPERTY,
             Signature.from_callable(Dummy.a_property.fget))),
         (a_module_func, FunctionDefinition(
-            'tests.test_stubs', 'a_module_func', FunctionKind.MODULE,
+            __file__, 'tests.test_stubs', 'a_module_func', FunctionKind.MODULE,
             Signature.from_callable(a_module_func))),
         (an_async_func, FunctionDefinition(
-            'tests.test_stubs', 'an_async_func', FunctionKind.MODULE,
+            __file__, 'tests.test_stubs', 'an_async_func', FunctionKind.MODULE,
             Signature.from_callable(a_module_func), is_async=True)),
     ]
     if cached_property:
         cases.append(
             (Dummy.a_cached_property.func, FunctionDefinition(
-                'tests.util', 'Dummy.a_cached_property', FunctionKind.DJANGO_CACHED_PROPERTY,
+                __file__, 'tests.util', 'Dummy.a_cached_property',
+                FunctionKind.DJANGO_CACHED_PROPERTY,
                 Signature.from_callable(Dummy.a_cached_property.func)))
         )
 
@@ -1131,7 +1146,7 @@ class TestFunctionDefinition:
         cases,
     )
     def test_from_callable(self, func, expected):
-        defn = FunctionDefinition.from_callable(func)
+        defn = function_definition_from_callable(__file__, func)
         assert defn == expected
 
     @pytest.mark.parametrize(
@@ -1143,7 +1158,8 @@ class TestFunctionDefinition:
                 {'foo': int, 'bar': List[str]},
                 int,
                 None,
-                FunctionDefinition(
+                FunctionDefinitionTraced(
+                    __file__,
                     'tests.util',
                     'Dummy.an_instance_method',
                     FunctionKind.INSTANCE,
@@ -1157,7 +1173,7 @@ class TestFunctionDefinition:
                     ),
                     False,
                     [],
-                )
+                ),
             ),
             # TypedDict: Add class definitions and use the class names as types.
             (
@@ -1168,7 +1184,8 @@ class TestFunctionDefinition:
                 },
                 int,
                 None,
-                FunctionDefinition(
+                FunctionDefinitionTraced(
+                    __file__,
                     'tests.util',
                     'Dummy.an_instance_method',
                     FunctionKind.INSTANCE,
@@ -1200,13 +1217,14 @@ class TestFunctionDefinition:
                             ]
                         ),
                     ],
-                )
+                ),
             ),
         ],
     )
-    def test_from_callable_and_traced_types(self, func, arg_types,
-                                            return_type, yield_type, expected):
-        function = FunctionDefinition.from_callable_and_traced_types(
+    def test_with_traced_types(self, func, arg_types, return_type,
+                               yield_type, expected):
+        function = function_definition_from_callable_and_traced_types(
+            __file__,
             func, arg_types,
             return_type, yield_type,
             existing_annotation_strategy=ExistingAnnotationStrategy.IGNORE
@@ -1221,22 +1239,22 @@ def tie_helper(a, b):
 class TestShrinkTracedTypes:
     def test_shrink_args(self):
         traces = [
-            CallTrace(tie_helper, {'a': str, 'b': int}),
-            CallTrace(tie_helper, {'a': str, 'b': NoneType}),
+            calltrace_from_callable(__file__, tie_helper, {'a': str, 'b': int}),
+            calltrace_from_callable(__file__, tie_helper, {'a': str, 'b': NoneType}),
         ]
         assert shrink_traced_types(traces, max_typed_dict_size=0) == ({'a': str, 'b': Optional[int]}, None, None)
 
     def test_shrink_return(self):
         traces = [
-            CallTrace(tie_helper, {}, NoneType),
-            CallTrace(tie_helper, {}, str),
+            calltrace_from_callable(__file__, tie_helper, {}, NoneType),
+            calltrace_from_callable(__file__, tie_helper, {}, str),
         ]
         assert shrink_traced_types(traces, max_typed_dict_size=0) == ({}, Optional[str], None)
 
     def test_shrink_yield(self):
         traces = [
-            CallTrace(tie_helper, {}, yield_type=int),
-            CallTrace(tie_helper, {}, yield_type=str),
+            calltrace_from_callable(__file__, tie_helper, {}, yield_type=int),
+            calltrace_from_callable(__file__, tie_helper, {}, yield_type=str),
         ]
         assert shrink_traced_types(traces, max_typed_dict_size=0) == ({}, None, Union[int, str])
 

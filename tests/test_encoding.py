@@ -24,13 +24,11 @@ from monkeytype.encoding import (
     type_from_json,
     type_to_dict,
     type_to_json,
-    serialize_traces,
 )
 from mypy_extensions import TypedDict
 from monkeytype.exceptions import InvalidTypeError
-from monkeytype.tracing import CallTrace
 from monkeytype.typing import DUMMY_TYPED_DICT_NAME, NoneType, NotImplementedType, mappingproxy
-from .util import Outer
+from .util import Outer, calltrace_from_callable
 
 from unittest.mock import Mock
 
@@ -218,7 +216,7 @@ class TestTypeConversion:
         assert type_from_json(type_to_json(type_dict)) == type_dict
 
     def test_trace_round_trip(self):
-        trace = CallTrace(dummy_func, {'a': int, 'b': int}, int)
+        trace = calltrace_from_callable(__file__, dummy_func, {'a': int, 'b': int}, int)
         assert CallTraceRow.from_trace(trace).to_trace() == trace
 
     def test_convert_non_type(self):
@@ -259,19 +257,3 @@ class TestTypeConversion:
         else:
             encoder.assert_not_called()
         assert ret == expected
-
-
-class TestSerializeTraces:
-    def test_log_failure_and_continue(self, caplog):
-        traces = [
-            CallTrace(dummy_func, {'a': int, 'b': int}, int),
-            CallTrace(object(), {}),  # object() will fail to serialize
-            CallTrace(dummy_func, {'a': str, 'b': str}, str),
-        ]
-        rows = list(serialize_traces(traces))
-        expected = [
-            CallTraceRow.from_trace(traces[0]),
-            CallTraceRow.from_trace(traces[2]),
-        ]
-        assert rows == expected
-        assert [r.msg for r in caplog.records] == ["Failed to serialize trace"]

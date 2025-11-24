@@ -24,6 +24,8 @@ from monkeytype.tracing import (
 )
 from monkeytype.typing import NoneType
 
+from .util import calltrace_from_callable
+
 
 class TraceCollector(CallTraceLogger):
     def __init__(self):
@@ -90,7 +92,7 @@ class TestGetFunc:
 
     @pytest.mark.parametrize('frame, expected_func', cases)
     def test_get_func(self, frame, expected_func):
-        assert get_func(frame) == expected_func
+        assert get_func(frame).func == expected_func
 
 
 def throw(should_recover: bool) -> None:
@@ -203,12 +205,12 @@ class TestTraceCalls:
     def test_simple_call(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
             simple_add(1, 2)
-        assert collector.traces == [CallTrace(simple_add, {'a': int, 'b': int}, int)]
+        assert collector.traces == [calltrace_from_callable(__file__, simple_add, {'a': int, 'b': int}, int)]
 
     def test_kw_only_arg(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
             uses_kw_only_arg(1, b=2)
-        assert collector.traces == [CallTrace(uses_kw_only_arg, {'a': int, 'b': int}, int)]
+        assert collector.traces == [calltrace_from_callable(__file__, uses_kw_only_arg, {'a': int, 'b': int}, int)]
 
     def test_flushes(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
@@ -222,7 +224,7 @@ class TestTraceCalls:
                 throw(should_recover=False)
             except Exception:
                 pass
-        assert collector.traces == [CallTrace(throw, {'should_recover': bool})]
+        assert collector.traces == [calltrace_from_callable(__file__, throw, {'should_recover': bool})]
 
     def test_nested_callee_throws_caller_doesnt_recover(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
@@ -231,22 +233,23 @@ class TestTraceCalls:
             except Exception:
                 pass
         expected = [
-            CallTrace(throw, {'should_recover': bool}),
-            CallTrace(nested_throw, {'should_recover': bool}),
+            calltrace_from_callable(__file__, throw, {'should_recover': bool}),
+            calltrace_from_callable(__file__, nested_throw, {'should_recover': bool}),
         ]
         assert collector.traces == expected
 
     def test_callee_throws_recovers(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
             throw(should_recover=True)
-        assert collector.traces == [CallTrace(throw, {'should_recover': bool}, NoneType)]
+        assert collector.traces == [calltrace_from_callable(
+            __file__, throw, {'should_recover': bool}, NoneType)]
 
     def test_nested_callee_throws_recovers(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
             nested_throw(should_recover=True)
         expected = [
-            CallTrace(throw, {'should_recover': bool}, NoneType),
-            CallTrace(nested_throw, {'should_recover': bool}, str),
+            calltrace_from_callable(__file__, throw, {'should_recover': bool}, NoneType),
+            calltrace_from_callable(__file__, nested_throw, {'should_recover': bool}, str),
         ]
         assert collector.traces == expected
 
@@ -254,8 +257,8 @@ class TestTraceCalls:
         with trace_calls(collector, max_typed_dict_size=0):
             recover_from_nested_throw()
         expected = [
-            CallTrace(throw, {'should_recover': bool}),
-            CallTrace(recover_from_nested_throw, {}, str),
+            calltrace_from_callable(__file__, throw, {'should_recover': bool}),
+            calltrace_from_callable(__file__, recover_from_nested_throw, {}, str),
         ]
         assert collector.traces == expected
 
@@ -263,19 +266,21 @@ class TestTraceCalls:
         with trace_calls(collector, max_typed_dict_size=0):
             for _ in squares(3):
                 pass
-        assert collector.traces == [CallTrace(squares, {'n': int}, NoneType, int)]
+        assert collector.traces == [calltrace_from_callable(__file__, squares, {'n': int}, NoneType, int)]
 
     def test_locally_defined_class_trace(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
             cls, _ = call_method_on_locally_defined_class(3)
         assert len(collector.traces) == 1
-        assert collector.traces[0] == CallTrace(call_method_on_locally_defined_class, {'n': int}, Tuple[Type[cls], Callable])
+        assert collector.traces[0] == calltrace_from_callable(
+            __file__, call_method_on_locally_defined_class, {'n': int}, Tuple[Type[cls], Callable])
 
     def test_locally_defined_function_trace(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
             _ = call_locally_defined_function(3)
         assert len(collector.traces) == 1
-        assert collector.traces[0] == CallTrace(call_locally_defined_function, {'n': int}, Callable)
+        assert collector.traces[0] == calltrace_from_callable(
+            __file__, call_locally_defined_function, {'n': int}, Callable)
 
     def test_return_none(self, collector):
         """Ensure traces have a return_type of NoneType for functions that return a value of None"""
@@ -283,8 +288,8 @@ class TestTraceCalls:
             implicit_return_none()
             explicit_return_none()
         expected = [
-            CallTrace(implicit_return_none, {}, NoneType),
-            CallTrace(explicit_return_none, {}, NoneType),
+            calltrace_from_callable(__file__, implicit_return_none, {}, NoneType),
+            calltrace_from_callable(__file__, explicit_return_none, {}, NoneType),
         ]
         assert collector.traces == expected
 
@@ -293,14 +298,15 @@ class TestTraceCalls:
         o = Oracle()
         with trace_calls(collector, max_typed_dict_size=0):
             o.meaning_of_life
-        assert collector.traces == [CallTrace(Oracle.meaning_of_life.fget, {'self': Oracle}, int)]
+        assert collector.traces == [calltrace_from_callable(
+            __file__, Oracle.meaning_of_life.fget, {'self': Oracle}, int)]
 
     def test_filtering(self, collector):
         """If supplied, the code filter should decide which code objects are traced"""
         with trace_calls(collector, max_typed_dict_size=0, code_filter=lambda code: code.co_name == 'simple_add'):
             simple_add(1, 2)
             explicit_return_none()
-        assert collector.traces == [CallTrace(simple_add, {'a': int, 'b': int}, int)]
+        assert collector.traces == [calltrace_from_callable(__file__, simple_add, {'a': int, 'b': int}, int)]
 
     def test_lazy_value(self, collector):
         """Check that function lookup does not invoke custom descriptors.

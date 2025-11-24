@@ -3,7 +3,6 @@
 #
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
-import asyncio
 import collections
 import enum
 import inspect
@@ -12,7 +11,6 @@ import re
 from abc import ABCMeta, abstractmethod
 from typing import (
     Any,
-    Callable,
     DefaultDict,
     Dict,
     ForwardRef,
@@ -25,7 +23,6 @@ from typing import (
 )
 
 from monkeytype.compat import (
-    cached_property,
     is_any,
     is_forward_ref,
     is_generic,
@@ -33,7 +30,12 @@ from monkeytype.compat import (
     make_forward_ref,
     qualname_of_generic,
 )
-from monkeytype.tracing import CallTrace, CallTraceLogger
+from monkeytype.tracing import (
+    CallTrace,
+    CallTraceLogger,
+    FunctionKind,
+    FunctionDefinition,
+)
 from monkeytype.typing import (
     GenericTypeRewriter,
     NoneType,
@@ -44,36 +46,9 @@ from monkeytype.typing import (
     make_iterator,
     shrink_types,
 )
-from monkeytype.util import get_name_in_module, pascal_case
+from monkeytype.util import pascal_case
 
 logger = logging.getLogger(__name__)
-
-
-class FunctionKind(enum.Enum):
-    MODULE = 0
-    CLASS = 1
-    INSTANCE = 2
-    STATIC = 3
-    # Properties are really instance methods, but this is fine for now...
-    PROPERTY = 4
-    DJANGO_CACHED_PROPERTY = 5
-
-    @classmethod
-    def from_callable(cls, func: Callable[..., Any]) -> "FunctionKind":
-        if "." not in func.__qualname__:
-            return FunctionKind.MODULE
-        func_or_desc = get_name_in_module(
-            func.__module__, func.__qualname__, inspect.getattr_static
-        )
-        if isinstance(func_or_desc, classmethod):
-            return FunctionKind.CLASS
-        elif isinstance(func_or_desc, staticmethod):
-            return FunctionKind.STATIC
-        elif isinstance(func_or_desc, property):
-            return FunctionKind.PROPERTY
-        elif cached_property and isinstance(func_or_desc, cached_property):
-            return FunctionKind.DJANGO_CACHED_PROPERTY
-        return FunctionKind.INSTANCE
 
 
 class ExistingAnnotationStrategy(enum.Enum):
@@ -714,107 +689,23 @@ class ModuleStub(Stub):
         )
 
 
-class FunctionDefinition:
-    _KIND_WITH_SELF = {
-        FunctionKind.CLASS,
-        FunctionKind.INSTANCE,
-        FunctionKind.PROPERTY,
-        FunctionKind.DJANGO_CACHED_PROPERTY,
-    }
-
+class FunctionDefinitionTraced(FunctionDefinition):
     def __init__(
         self,
+        filepath: str,
         module: str,
         qualname: str,
         kind: FunctionKind,
-        sig: inspect.Signature,
+        signature: inspect.Signature,
         is_async: bool = False,
         typed_dict_class_stubs: Optional[Iterable[ClassStub]] = None,
     ) -> None:
-        self.module = module
-        self.qualname = qualname
-        self.kind = kind
-        self.signature = sig
-        self.is_async = is_async
+        super().__init__(filepath, module, qualname, kind, signature, is_async)
         self.typed_dict_class_stubs = typed_dict_class_stubs or []
 
-    @classmethod
-    def from_callable(
-        cls, func: Callable[..., Any], kind: Optional[FunctionKind] = None
-    ) -> "FunctionDefinition":
-        kind = FunctionKind.from_callable(func)
-        sig = inspect.Signature.from_callable(func)
-        is_async = asyncio.iscoroutinefunction(func)
-        return FunctionDefinition(
-            func.__module__, func.__qualname__, kind, sig, is_async
-        )
-
-    @classmethod
-    def from_callable_and_traced_types(
-        cls,
-        func: Callable[..., Any],
-        arg_types: Dict[str, type],
-        return_type: Optional[type],
-        yield_type: Optional[type],
-        existing_annotation_strategy: ExistingAnnotationStrategy = ExistingAnnotationStrategy.REPLICATE,
-    ) -> "FunctionDefinition":
-        typed_dict_class_stubs: List[ClassStub] = []
-        new_arg_types = {}
-        for name, typ in arg_types.items():
-            rewritten_type, stubs = ReplaceTypedDictsWithStubs.rewrite_and_get_stubs(
-                typ, class_name_hint=name
-            )
-            new_arg_types[name] = rewritten_type
-            typed_dict_class_stubs.extend(stubs)
-
-        if return_type:
-            # Replace the dot in a qualified name.
-            class_name_hint = func.__qualname__.replace(".", "_")
-            return_type, stubs = ReplaceTypedDictsWithStubs.rewrite_and_get_stubs(
-                return_type, class_name_hint
-            )
-            typed_dict_class_stubs.extend(stubs)
-
-        if yield_type:
-            # Replace the dot in a qualified name.
-            class_name_hint = func.__qualname__.replace(".", "_") + "Yield"
-            yield_type, stubs = ReplaceTypedDictsWithStubs.rewrite_and_get_stubs(
-                yield_type, class_name_hint
-            )
-            typed_dict_class_stubs.extend(stubs)
-
-        function = FunctionDefinition.from_callable(func)
-        signature = function.signature
-        signature = update_signature_args(
-            signature, new_arg_types, function.has_self, existing_annotation_strategy
-        )
-        signature = update_signature_return(
-            signature,
-            return_type,
-            yield_type,
-            function.is_async,
-            existing_annotation_strategy,
-        )
-        return FunctionDefinition(
-            function.module,
-            function.qualname,
-            function.kind,
-            signature,
-            function.is_async,
-            typed_dict_class_stubs,
-        )
-
-    @property
-    def has_self(self) -> bool:
-        return self.kind in self._KIND_WITH_SELF
-
-    def __eq__(self, other: Any) -> bool:
-        if isinstance(other, self.__class__):
-            return self.__dict__ == other.__dict__
-        return NotImplemented
-
     def __repr__(self) -> str:
-        return "FunctionDefinition('%s', '%s', %s, %s, %s, %s)" % (
+        return "FunctionDefinitionTraced('%s', '%s', '%s', %s, %s, %s, %s)" % (
+            self.filepath,
             self.module,
             self.qualname,
             self.kind,
@@ -824,13 +715,67 @@ class FunctionDefinition:
         )
 
 
+def extend_func_traced_types(
+    func: FunctionDefinition,
+    arg_types: Dict[str, type],
+    return_type: Optional[type],
+    yield_type: Optional[type],
+    existing_annotation_strategy: ExistingAnnotationStrategy = ExistingAnnotationStrategy.REPLICATE,
+) -> FunctionDefinitionTraced:
+    typed_dict_class_stubs: List[ClassStub] = []
+    new_arg_types = {}
+    for name, typ in arg_types.items():
+        rewritten_type, stubs = ReplaceTypedDictsWithStubs.rewrite_and_get_stubs(
+            typ, class_name_hint=name
+        )
+        new_arg_types[name] = rewritten_type
+        typed_dict_class_stubs.extend(stubs)
+
+    if return_type:
+        # Replace the dot in a qualified name.
+        class_name_hint = func.qualname.replace(".", "_")
+        return_type, stubs = ReplaceTypedDictsWithStubs.rewrite_and_get_stubs(
+            return_type, class_name_hint
+        )
+        typed_dict_class_stubs.extend(stubs)
+
+    if yield_type:
+        # Replace the dot in a qualified name.
+        class_name_hint = func.qualname.replace(".", "_") + "Yield"
+        yield_type, stubs = ReplaceTypedDictsWithStubs.rewrite_and_get_stubs(
+            yield_type, class_name_hint
+        )
+        typed_dict_class_stubs.extend(stubs)
+
+    signature = func.signature
+    signature = update_signature_args(
+        signature, new_arg_types, func.has_self, existing_annotation_strategy
+    )
+    signature = update_signature_return(
+        signature,
+        return_type,
+        yield_type,
+        func.is_async,
+        existing_annotation_strategy,
+    )
+    return FunctionDefinitionTraced(
+        func.filepath,
+        func.module,
+        func.qualname,
+        func.kind,
+        signature,
+        func.is_async,
+        typed_dict_class_stubs,
+    )
+
+
 def get_updated_definition(
-    func: Callable[..., Any],
+    func: FunctionDefinition,
     traces: Iterable[CallTrace],
     max_typed_dict_size: int,
     rewriter: Optional[TypeRewriter] = None,
     existing_annotation_strategy: ExistingAnnotationStrategy = ExistingAnnotationStrategy.REPLICATE,
-) -> FunctionDefinition:
+) -> FunctionDefinitionTraced:
     """Update the definition for func using the types collected in traces."""
     if rewriter is None:
         rewriter = NoOpRewriter()
@@ -842,12 +787,14 @@ def get_updated_definition(
         return_type = rewriter.rewrite(return_type)
     if yield_type is not None:
         yield_type = rewriter.rewrite(yield_type)
-    return FunctionDefinition.from_callable_and_traced_types(
+    return extend_func_traced_types(
         func, arg_types, return_type, yield_type, existing_annotation_strategy
     )
 
 
-def build_module_stubs(entries: Iterable[FunctionDefinition]) -> Dict[str, ModuleStub]:
+def build_module_stubs(
+    entries: Iterable[FunctionDefinitionTraced],
+) -> Dict[str, ModuleStub]:
     """Given an iterable of function definitions, build the corresponding stubs"""
     mod_stubs: Dict[str, ModuleStub] = {}
     for entry in entries:
@@ -891,7 +838,7 @@ def build_module_stubs_from_traces(
     rewriter: Optional[TypeRewriter] = None,
 ) -> Dict[str, ModuleStub]:
     """Given an iterable of call traces, build the corresponding stubs."""
-    index: DefaultDict[Callable[..., Any], Set[CallTrace]] = collections.defaultdict(
+    index: DefaultDict[FunctionDefinition, Set[CallTrace]] = collections.defaultdict(
         set
     )
     for trace in traces:
@@ -910,7 +857,7 @@ class StubIndexBuilder(CallTraceLogger):
 
     def __init__(self, module_re: str, max_typed_dict_size: int) -> None:
         self.re = re.compile(module_re)
-        self.index: DefaultDict[Callable[..., Any], Set[CallTrace]] = (
+        self.index: DefaultDict[FunctionDefinition, Set[CallTrace]] = (
             collections.defaultdict(set)
         )
         self.max_typed_dict_size = max_typed_dict_size
