@@ -58,6 +58,9 @@ def get_name_in_module(
     Raises:
         NameLookupError if the module/qualname cannot be retrieved.
     """
+    if '<locals>' in qualname:
+        # The type is unavailable as it is local, use Any instead.
+        return Any
     if attr_getter is None:
         attr_getter = getattr
     try:
