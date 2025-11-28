@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import textwrap
+from pathlib import Path
 from typing import Iterator
 
 from unittest import mock
@@ -31,6 +32,10 @@ from monkeytype.typing import NoneType
 from .testmodule import Foo
 from .test_tracing import trace_calls
 from .util import calltrace_from_callable
+
+
+def relative_to_current_dir(file_path: str) -> str:
+    return str(Path(file_path).relative_to(Path(os.getcwd()), walk_up=True))
 
 
 def func_foo():
@@ -117,13 +122,18 @@ def stderr():
     return io.StringIO()
 
 
-def test_generate_stub(store, db_file, stdout, stderr):
+@pytest.mark.parametrize('arg', [
+    (func.__module__),
+    (__file__),
+    (relative_to_current_dir(__file__)),
+])
+def test_generate_stub(store, db_file, stdout, stderr, arg):
     traces = [
         calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
         calltrace_from_callable(__file__, func2, {'a': int, 'b': int}, NoneType),
     ]
     store.add(traces)
-    ret = cli.main(['stub', func.__module__], stdout, stderr)
+    ret = cli.main(['stub', arg], stdout, stderr)
     expected = """def func(a: int, b: str) -> None: ...
 
 
@@ -209,6 +219,8 @@ def test_get_diff2(store, db_file, stdout, stderr):
 @pytest.mark.parametrize('arg, error', [
     (func.__module__, f"No traces found for module {func.__module__}\n"),
     (func.__module__ + ':foo', f"No traces found for specifier {func.__module__}:foo\n"),
+    (__file__, f"No traces found for file {__file__}\n"),
+    (__file__ + ':foo', f"No traces found for specifier {__file__}:foo\n"),
 ])
 def test_no_traces(store, db_file, stdout, stderr, arg, error):
     with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
@@ -330,41 +342,25 @@ def test_cli_context_manager_activated(store, db_file, capsys, stdout, stderr):
     assert ret == 0
 
 
-def test_pathlike_parameter(store, db_file, capsys, stdout, stderr):
-    with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
-        with pytest.raises(SystemExit):
-            cli.main(['stub', 'test/foo.py:bar'], stdout, stderr)
-        out, err = capsys.readouterr()
-        assert "test/foo.py does not look like a valid Python import path" in err
+TEST_MODULE_INIT_PATH = str(
+    (Path(__file__).parent / 'testmodule' / '__init__.py').resolve()
+)
 
-
-def test_toplevel_filename_parameter(store, db_file, stdout, stderr):
-    filename = 'foo.py'
-    with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
-        orig_exists = os.path.exists
-
-        def side_effect(x):
-            return True if x == filename else orig_exists(x)
-        with mock.patch('os.path.exists', side_effect=side_effect) as mock_exists:
-            ret = cli.main(['stub', filename], stdout, stderr)
-            mock_exists.assert_called_with(filename)
-        err_msg = f"No traces found for {filename}; did you pass a filename instead of a module name? " \
-                  f"Maybe try just '{os.path.splitext(filename)[0]}'.\n"
-        assert stderr.getvalue() == err_msg
-        assert stdout.getvalue() == ''
-        assert ret == 0
-
-
-@pytest.mark.usefixtures("collector")
-def test_apply_stub_init(store, db_file, stdout, stderr, collector):
+@pytest.mark.parametrize('arg', [
+    (Foo.__module__),
+    (TEST_MODULE_INIT_PATH),
+    (relative_to_current_dir(TEST_MODULE_INIT_PATH)),
+])
+def test_apply_stub_init(store, db_file, stdout, stderr, arg, request):
     """Regression test for applying stubs to testmodule/__init__.py style module layout"""
+    collector = request.getfixturevalue('collector')
     with trace_calls(collector, max_typed_dict_size=0):
         func_foo()
 
     store.add(collector.traces)
 
     with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
-        ret = cli.main(['apply', Foo.__module__, '--print'], stdout, stderr)
+        ret = cli.main(['apply', arg, '--print'], stdout, stderr)
 
     assert ret == 0
     assert 'def __init__(self, arg1: str, arg2: int) -> None:' in stdout.getvalue()

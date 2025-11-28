@@ -52,20 +52,35 @@ ParameterizedQuery = Tuple[str, List[QueryValue]]
 
 
 def make_query(
-    table: str, module: str, qualname: Optional[str], limit: int
+    table: str, module: Optional[str], filepath: Optional[str],
+    qualname: Optional[str], limit: int,
 ) -> ParameterizedQuery:
+    # Only either module or filepath should be set.
+    assert module is not None or filepath is not None
+    assert not (module is not None and filepath is not None)
+
     raw_query = """
     SELECT
         filepath, module, qualname, kind, signature, is_async, arg_types,
         return_type, yield_type
     FROM {table}
     WHERE
-        module == ?
     """.format(table=table)
-    values: List[QueryValue] = [module]
+
+    values: List[QueryValue] = []
+
+    if module is not None:
+        raw_query += " module == ? "
+        values.append(module)
+    else:
+        assert filepath is not None
+        raw_query += " filepath == ? "
+        values.append(filepath)
+
     if qualname is not None:
         raw_query += " AND qualname LIKE ? || '%'"
         values.append(qualname)
+
     raw_query += """
     GROUP BY
         filepath, module, qualname, kind, signature, is_async, arg_types,
@@ -74,6 +89,7 @@ def make_query(
     LIMIT ?
     """
     values.append(limit)
+
     return raw_query, values
 
 
@@ -117,9 +133,11 @@ class SQLiteStore(CallTraceStore):
             )
 
     def filter(
-        self, module: str, qualname_prefix: Optional[str] = None, limit: int = 2000
+        self, module: Optional[str] = None, filepath: Optional[str] = None,
+        qualname_prefix: Optional[str] = None, limit: int = 2000
     ) -> List[CallTraceThunk]:
-        sql_query, values = make_query(self.table, module, qualname_prefix, limit)
+        sql_query, values = make_query(
+            self.table, module, filepath, qualname_prefix, limit)
         with self.conn:
             cur = self.conn.cursor()
             cur.execute(sql_query, values)

@@ -43,41 +43,41 @@ if TYPE_CHECKING:
     from typing import NoReturn  # noqa
 
 
-def module_path(path: str) -> Tuple[str, Optional[str]]:
-    """Parse <module>[:<qualname>] into its constituent parts."""
+def file_module_path(path: str) -> Tuple[str, Optional[str]]:
+    """Parse <module/file>[:<qualname>]  into its constituent parts."""
     parts = path.split(":", 1)
-    module = parts.pop(0)
+    file_module = parts.pop(0)
     qualname = parts[0] if parts else None
-    if os.sep in module:  # Smells like a path
-        raise argparse.ArgumentTypeError(
-            f"{module} does not look like a valid Python import path"
-        )
-
-    return module, qualname
+    return file_module, qualname
 
 
 def module_path_with_qualname(path: str) -> Tuple[str, str]:
     """Require that path be of the form <module>:<qualname>."""
-    module, qualname = module_path(path)
+    module, qualname = file_module_path(path)
+    if os.sep in module:  # Smells like a path
+        raise argparse.ArgumentTypeError(
+            f"{module} does not look like a valid Python import path"
+        )
     if qualname is None:
         raise argparse.ArgumentTypeError("must be of the form <module>:<qualname>")
     return module, qualname
 
 
+def is_file_module_a_file(file_module: str) -> bool:
+    return file_module.endswith('.py')
+
+
 def complain_about_no_traces(args: argparse.Namespace, stderr: IO[str]) -> None:
-    module, qualname = args.module_path
+    file_module, qualname = args.file_module_path
     if qualname:
-        print(f"No traces found for specifier {module}:{qualname}", file=stderr)
-    # When there is no trace and a top level module's filename is passed, print
-    # a useful error message.
-    elif os.path.exists(module):
-        print(
-            f"No traces found for {module}; did you pass a filename instead of a module name? "
-            f"Maybe try just '{os.path.splitext(module)[0]}'.",
-            file=stderr,
-        )
+        print(f"No traces found for specifier {file_module}:{qualname}",
+              file=stderr)
+        return
+
+    if is_file_module_a_file(file_module):
+        print(f"No traces found for file {file_module}", file=stderr)
     else:
-        print(f"No traces found for module {module}", file=stderr)
+        print(f"No traces found for module {file_module}", file=stderr)
 
 
 def get_monkeytype_config(path: str) -> Config:
@@ -110,8 +110,17 @@ def display_sample_count(traces: List[CallTrace], stderr: IO[str]) -> None:
 def get_stub(
     args: argparse.Namespace, stdout: IO[str], stderr: IO[str]
 ) -> Optional[Stub]:
-    module, qualname = args.module_path
-    thunks = args.config.trace_store().filter(module, qualname, args.limit)
+    file_module, qualname = args.file_module_path
+
+    if is_file_module_a_file(file_module):
+        filepath = str(Path(file_module).resolve())
+        module = None
+    else:
+        filepath = None
+        module = file_module
+
+    thunks = args.config.trace_store().filter(
+        module, filepath, qualname, args.limit)
     traces = []
     failed_to_decode_count = 0
     for thunk in thunks:
@@ -139,7 +148,9 @@ def get_stub(
     )
     if args.sample_count:
         display_sample_count(traces, stderr)
-    return stubs.get(module, None)
+
+    assert len(stubs) == 1
+    return next(iter(stubs.values()))
 
 
 class HandlerError(Exception):
@@ -210,10 +221,14 @@ def apply_stub_handler(
     if stub is None:
         complain_about_no_traces(args, stderr)
         return
-    module = args.module_path[0]
-    mod = importlib.import_module(module)
 
-    source_path = Path(inspect.getfile(mod))
+    file_module = args.file_module_path[0]
+    if is_file_module_a_file(file_module):
+        source_path = Path(file_module)
+    else:
+        mod = importlib.import_module(file_module)
+        source_path = Path(inspect.getfile(mod))
+
     source_with_types = apply_stub_using_libcst(
         stub=stub.render(),
         source=source_path.read_text(),
@@ -369,14 +384,21 @@ def main(argv: List[str], stdout: IO[str], stderr: IO[str]) -> int:
         description="Generate and apply a stub",
     )
     apply_parser.add_argument(
-        "module_path",
-        type=module_path,
-        help="""A string of the form <module>[:<qualname>] (e.g.
-my.module:Class.method). This specifies the set of functions/methods for which
-we want to generate stubs.  For example, 'foo.bar' will generate stubs for
-anything in the module 'foo.bar', while 'foo.bar:Baz' will only generate stubs
-for methods attached to the class 'Baz' in module 'foo.bar'. See
-https://www.python.org/dev/peps/pep-3155/ for a detailed description of the
+        "file_module_path",
+        type=file_module_path,
+        help="""A string of the form <module>[:<qualname>] or
+<filepath>[:qualname] (e.g. 'my.module:Class.method' or
+'my/module.py:Class.method').
+This specifies the set of functions/methods for which we want to generate
+stubs.
+For example, 'foo.bar' will generate stubs for anything in the module
+'foo.bar', while 'foo.bar:Baz' will only generate stubs for methods attached
+to the class 'Baz' in module 'foo.bar'.
+Similarly, when using a file path, 'foo/bar.py' will generate stubs for
+anything in the file 'foo/bar.py', while 'foo/bar.py:Baz' will only generate
+stubs for methods attached to the class 'Baz' in the file 'foo/bar.py'.
+The file path can either be absolute or relative to the current directory.
+See https://www.python.org/dev/peps/pep-3155/ for a detailed description of the
 qualname format.""",
     )
     apply_parser.add_argument(
@@ -412,14 +434,21 @@ and keep the newly imported modules inside the "if TYPE_CHECKING" block.""",
         "stub", help="Generate a stub", description="Generate a stub"
     )
     stub_parser.add_argument(
-        "module_path",
-        type=module_path,
-        help="""A string of the form <module>[:<qualname>] (e.g.
-my.module:Class.method). This specifies the set of functions/methods for which
-we want to generate stubs.  For example, 'foo.bar' will generate stubs for
-anything in the module 'foo.bar', while 'foo.bar:Baz' will only generate stubs
-for methods attached to the class 'Baz' in module 'foo.bar'. See
-https://www.python.org/dev/peps/pep-3155/ for a detailed description of the
+        "file_module_path",
+        type=file_module_path,
+        help="""A string of the form <module>[:<qualname>] or
+<filepath>[:qualname] (e.g. 'my.module:Class.method' or
+'my/module.py:Class.method').
+This specifies the set of functions/methods for which we want to generate
+stubs.
+For example, 'foo.bar' will generate stubs for anything in the module
+'foo.bar', while 'foo.bar:Baz' will only generate stubs for methods attached
+to the class 'Baz' in module 'foo.bar'.
+Similarly, when using a file path, 'foo/bar.py' will generate stubs for
+anything in the file 'foo/bar.py', while 'foo/bar.py:Baz' will only generate
+stubs for methods attached to the class 'Baz' in the file 'foo/bar.py'.
+The file path can either be absolute or relative to the current directory.
+See https://www.python.org/dev/peps/pep-3155/ for a detailed description of the
 qualname format.""",
     )
     stub_parser.add_argument(
