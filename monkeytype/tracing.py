@@ -267,13 +267,18 @@ def get_func(frame: FrameType) -> Optional[FuncWithKind]:
 
 
 def get_filepath(frame: FrameType) -> Optional[str]:
-    filepath: Optional[str] = frame.f_globals.get('__file__')
-    if filepath is not None:
+    filepath_var: Optional[str] = frame.f_globals.get('__file__')
+    if filepath_var is not None:
         # Prefer '__file__' variable that can be manually set in some cases to
         # the correct expected value (behave).
-        return filepath
+        filepath = filepath_var
+    else:
+        # If not available, take it from the frame.
+        filepath = frame.f_code.co_filename
 
-    filepath = frame.f_code.co_filename
+    # Sanitize the filepath to have a consistent output.
+    filepath = str(Path(filepath).resolve().absolute())
+
     return filepath
 
 
