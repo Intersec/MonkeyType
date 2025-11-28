@@ -9,6 +9,7 @@ from typing import (
     Callable,
     Iterator,
     Optional,
+    Type,
     Tuple,
 )
 
@@ -266,15 +267,15 @@ class TestTraceCalls:
 
     def test_locally_defined_class_trace(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
-            cls, method = call_method_on_locally_defined_class(3)
-        assert len(collector.traces) == 2
-        assert collector.traces[0] == CallTrace(method, {'self': cls, 'n': int}, int)
+            cls, _ = call_method_on_locally_defined_class(3)
+        assert len(collector.traces) == 1
+        assert collector.traces[0] == CallTrace(call_method_on_locally_defined_class, {'n': int}, Tuple[Type[cls], Callable])
 
     def test_locally_defined_function_trace(self, collector):
         with trace_calls(collector, max_typed_dict_size=0):
-            function = call_locally_defined_function(3)
-        assert len(collector.traces) == 2
-        assert collector.traces[0] == CallTrace(function, {'n': int}, int)
+            _ = call_locally_defined_function(3)
+        assert len(collector.traces) == 1
+        assert collector.traces[0] == CallTrace(call_locally_defined_function, {'n': int}, Callable)
 
     def test_return_none(self, collector):
         """Ensure traces have a return_type of NoneType for functions that return a value of None"""

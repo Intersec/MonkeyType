@@ -228,6 +228,12 @@ class CallTracer:
         func = self._get_func(frame)
         if func is None:
             return
+
+        if '<locals>' in func.__qualname__:
+            # Nested functions or class methods cannot be typed in stubs.
+            # We should ignore them.
+            return
+
         code = frame.f_code
         # I can't figure out a way to access the value sent to a generator via
         # send() from a stack frame.
