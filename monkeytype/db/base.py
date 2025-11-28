@@ -55,6 +55,13 @@ class CallTraceStore(metaclass=ABCMeta):
             f"does not implement list_modules()"
         )
 
+    def list_files(self) -> List[str]:
+        """List of traced files from the backing store"""
+        raise NotImplementedError(
+            f"Your CallTraceStore ({self.__class__.__module__}.{self.__class__.__name__}) "
+            f"does not implement list_files()"
+        )
+
 
 class CallTraceStoreLogger(CallTraceLogger):
     """A CallTraceLogger that stores logged traces in a CallTraceStore."""

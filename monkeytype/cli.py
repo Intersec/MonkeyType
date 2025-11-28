@@ -274,6 +274,15 @@ def list_modules_handler(
     print(output, file=file)
 
 
+def list_files_handler(
+    args: argparse.Namespace, stdout: IO[str], stderr: IO[str]
+) -> None:
+    output, file = None, stdout
+    modules = args.config.trace_store().list_files()
+    output = "\n".join(modules)
+    print(output, file=file)
+
+
 def run_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> None:
     # remove initial `monkeytype run`
     old_argv = sys.argv.copy()
@@ -450,6 +459,13 @@ qualname format.""",
         description="Listing of the unique set of module traces",
     )
     list_modules_parser.set_defaults(handler=list_modules_handler)
+
+    list_files_parser = subparsers.add_parser(
+        "list-files",
+        help="Listing of the unique set of file traces",
+        description="Listing of the unique set of file traces",
+    )
+    list_files_parser.set_defaults(handler=list_files_handler)
 
     args = parser.parse_args(argv)
     args.config = get_monkeytype_config(args.config)

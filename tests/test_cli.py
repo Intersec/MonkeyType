@@ -243,6 +243,31 @@ def test_display_list_of_modules_no_modules(store, db_file, stdout, stderr):
     assert ret == 0
 
 
+def test_display_list_of_files(store, db_file, stdout, stderr):
+    traces = [
+        calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
+    ]
+    store.add(traces)
+    with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
+        ret = cli.main(['list-files'], stdout, stderr)
+
+    expected = ""
+    assert stderr.getvalue() == expected
+    expected = __file__ + "\n"
+    assert stdout.getvalue() == expected
+    assert ret == 0
+
+
+def test_display_list_of_files_no_files(store, db_file, stdout, stderr):
+    with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
+        ret = cli.main(['list-files'], stdout, stderr)
+    expected = ""
+    assert stderr.getvalue() == expected
+    expected = "\n"
+    assert stdout.getvalue() == expected
+    assert ret == 0
+
+
 def test_display_sample_count(stderr):
     traces = [
         calltrace_from_callable(__file__, func, {'a': int, 'b': str}, NoneType),
