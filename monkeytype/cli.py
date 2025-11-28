@@ -234,7 +234,7 @@ def apply_stub_handler(
         source=source_path.read_text(),
         overwrite_existing_annotations=args.existing_annotation_strategy
         == ExistingAnnotationStrategy.IGNORE,
-        confine_new_imports_in_type_checking_block=args.pep_563,
+        confine_new_imports_in_type_checking_block=(not args.no_pep_563),
     )
     source_path.write_text(source_with_types)
     if args.print:
@@ -416,10 +416,10 @@ qualname format.""",
         help="Ignore existing annotations when applying stubs from traces.",
     )
     apply_parser.add_argument(
-        "--pep_563",
+        "--no_pep_563",
         action="store_true",
         default=False,
-        help="""Add the "from __future__ import annotation" import at the top
+        help="""Do not add the "from __future__ import annotation" import at the top
 and keep the newly imported modules inside the "if TYPE_CHECKING" block.""",
     )
     apply_parser.add_argument(

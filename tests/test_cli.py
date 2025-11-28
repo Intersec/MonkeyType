@@ -360,7 +360,7 @@ def test_apply_stub_init(store, db_file, stdout, stderr, arg, request):
     store.add(collector.traces)
 
     with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
-        ret = cli.main(['apply', arg, '--print'], stdout, stderr)
+        ret = cli.main(['apply', arg, '--print', '--no_pep_563'], stdout, stderr)
 
     assert ret == 0
     assert 'def __init__(self, arg1: str, arg2: int) -> None:' in stdout.getvalue()
@@ -383,7 +383,7 @@ def my_test_function(a, b):
                                           {'a': int, 'b': str}, NoneType)]
             store.add(traces)
             with mock.patch.dict(os.environ, {DefaultConfig.DB_PATH_VAR: db_file.name}):
-                ret = cli.main(['apply', 'my_test_module', '--print'], stdout, stderr)
+                ret = cli.main(['apply', 'my_test_module', '--print', '--no_pep_563'], stdout, stderr)
     assert ret == 0
     assert 'warning:' not in stdout.getvalue()
 
