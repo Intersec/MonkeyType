@@ -63,6 +63,21 @@ def super_long_function_with_long_params(
     pass
 
 
+def call_method_on_locally_defined_class(n):
+    class Math:
+        def square(self, n):
+            return n * n
+    Math().square(n)
+    return Math, Math.square
+
+
+def call_locally_defined_function(n):
+    def square(n):
+        return n * n
+    square(n)
+    return square
+
+
 class LoudContextConfig(DefaultConfig):
     @contextmanager
     def cli_context(self, command: str) -> Iterator[None]:
@@ -518,3 +533,46 @@ def test_get_newly_imported_items():
         parse_module(textwrap.dedent(stub)),
         parse_module(textwrap.dedent(source)),
     ))
+
+
+def test_stubs_locally_defined_class(store, db_file, stdout, stderr, request):
+    collector = request.getfixturevalue('collector')
+
+    with trace_calls(collector, max_typed_dict_size=0):
+        call_method_on_locally_defined_class(3)
+
+    store.add(collector.traces)
+    ret = cli.main(['stub', call_method_on_locally_defined_class.__module__],
+                   stdout, stderr)
+    expected = """from typing import (
+    Any,
+    Callable,
+    Tuple,
+    Type,
+)
+
+
+def call_method_on_locally_defined_class(n: int) -> Tuple[Type[Any], Callable]: ...
+"""
+    assert stdout.getvalue() == expected
+    assert stderr.getvalue() == ''
+    assert ret == 0
+
+
+def test_stubs_locally_defined_function(store, db_file, stdout, stderr, request):
+    collector = request.getfixturevalue('collector')
+
+    with trace_calls(collector, max_typed_dict_size=0):
+        call_locally_defined_function(3)
+
+    store.add(collector.traces)
+    ret = cli.main(['stub', call_locally_defined_function.__module__],
+                   stdout, stderr)
+    expected = """from typing import Callable
+
+
+def call_locally_defined_function(n: int) -> Callable: ...
+"""
+    assert stdout.getvalue() == expected
+    assert stderr.getvalue() == ''
+    assert ret == 0
