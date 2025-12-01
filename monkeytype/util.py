@@ -4,13 +4,47 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 import importlib
+import importlib.util
 import inspect
 import re
+import sys
 import types
-from typing import Any, Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Optional, Tuple
 
 from monkeytype.compat import cached_property
 from monkeytype.exceptions import InvalidTypeError, NameLookupError
+
+
+def import_module_from_filepath(filepath: str) -> Tuple[types.ModuleType, str]:
+    """Get the module from a file path.
+
+    Use the file name stem as the module name.
+    Reuse the module if is already loaded in `sys.modules`.
+    """
+    filepath_obj = Path(filepath)
+    module_name = str(filepath_obj.stem)
+
+    module = sys.modules.get(module_name)
+    if module is not None:
+        # The module is already loaded, reuse it.
+        return module, module_name
+
+    dir_path = str(filepath_obj.parent)
+
+    sys.path.insert(0, dir_path)
+
+    try:
+        spec = importlib.util.spec_from_file_location(module_name, filepath)
+        if spec is None:
+            raise NameLookupError(f"Could not import module from {filepath}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        sys.modules[module_name] = module
+    finally:
+        sys.path.pop(0)
+
+    return module, module_name
 
 
 def get_func_in_module(module: str, qualname: str) -> Callable[..., Any]:
@@ -44,9 +78,10 @@ def get_func_in_module(module: str, qualname: str) -> Callable[..., Any]:
 
 
 def get_name_in_module(
-    module: str,
+    module: Optional[str],
     qualname: str,
     attr_getter: Optional[Callable[[Any, str], Any]] = None,
+    filepath: Optional[str] = None,
 ) -> Any:
     """Return the python object specified by qualname in module.
 
@@ -58,10 +93,17 @@ def get_name_in_module(
         return Any
     if attr_getter is None:
         attr_getter = getattr
-    try:
-        obj = importlib.import_module(module)
-    except ModuleNotFoundError:
-        raise NameLookupError("No module named '%s'" % (module,))
+
+    if module is None or module == '__main__':
+        if filepath is None:
+            raise NameLookupError("No file path given while module is None or '__main__'")
+        obj, module = import_module_from_filepath(filepath)
+    else:
+        try:
+            obj = importlib.import_module(module)
+        except ModuleNotFoundError:
+            raise NameLookupError("No module named '%s'" % (module,))
+
     walked = []
     for part in qualname.split("."):
         walked.append(part)

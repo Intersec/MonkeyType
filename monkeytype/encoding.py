@@ -93,13 +93,17 @@ _HIDDEN_BUILTIN_TYPES: Dict[str, type] = {
 }
 
 
-def typed_dict_from_dict(d: TypeDict) -> type:
+def typed_dict_from_dict(filepath: str, d: TypeDict) -> type:
     return TypedDict(
-        d["qualname"], {k: type_from_dict(v) for k, v in d["elem_types"].items()}
+        d["qualname"],
+        {
+            k: type_from_dict(filepath, v)
+            for k, v in d["elem_types"].items()
+        }
     )
 
 
-def type_from_dict(d: TypeDict) -> type:
+def type_from_dict(filepath: str, d: TypeDict) -> type:
     """Given a dictionary produced by type_to_dict, return the equivalent type.
 
     Raises:
@@ -108,11 +112,11 @@ def type_from_dict(d: TypeDict) -> type:
     """
     module, qualname = d["module"], d["qualname"]
     if d.get("is_typed_dict", False):
-        return typed_dict_from_dict(d)
+        return typed_dict_from_dict(filepath, d)
     if module == "builtins" and qualname in _HIDDEN_BUILTIN_TYPES:
         typ = _HIDDEN_BUILTIN_TYPES[qualname]
     else:
-        typ = get_name_in_module(module, qualname)
+        typ = get_name_in_module(module, qualname, filepath=filepath)
     if not (isinstance(typ, type) or is_any(typ) or is_generic(typ)):
         raise InvalidTypeError(
             f"Attribute specified by '{qualname}' in module '{module}' "
@@ -120,7 +124,7 @@ def type_from_dict(d: TypeDict) -> type:
 )
     elem_type_dicts = d.get("elem_types")
     if elem_type_dicts is not None and is_generic(typ):
-        elem_types = tuple(type_from_dict(e) for e in elem_type_dicts)
+        elem_types = tuple(type_from_dict(filepath, e) for e in elem_type_dicts)
         # mypy complains that a value of type `type` isn't indexable. That's
         # true, but we know typ is a subtype that is indexable. Even checking
         # with hasattr(typ, '__getitem__') doesn't help
@@ -134,10 +138,10 @@ def type_to_json(typ: type) -> str:
     return json.dumps(type_dict, sort_keys=True)
 
 
-def type_from_json(typ_json: str) -> type:
+def type_from_json(filepath: str, typ_json: str) -> type:
     """Reify a type from the format produced by type_to_json."""
     type_dict = json.loads(typ_json)
-    return type_from_dict(type_dict)
+    return type_from_dict(filepath, type_dict)
 
 
 def arg_types_to_json(arg_types: Dict[str, type]) -> str:
@@ -146,10 +150,13 @@ def arg_types_to_json(arg_types: Dict[str, type]) -> str:
     return json.dumps(type_dict, sort_keys=True)
 
 
-def arg_types_from_json(arg_types_json: str) -> Dict[str, type]:
+def arg_types_from_json(filepath: str, arg_types_json: str) -> Dict[str, type]:
     """Reify the encoded argument types from the format produced by arg_types_to_json."""
     arg_types = json.loads(arg_types_json)
-    return {name: type_from_dict(type_dict) for name, type_dict in arg_types.items()}
+    return {
+        name: type_from_dict(filepath, type_dict)
+        for name, type_dict in arg_types.items()
+    }
 
 
 TypeEncoder = Callable[[type], str]
@@ -161,13 +168,14 @@ def maybe_encode_type(encode: TypeEncoder, typ: Optional[type]) -> Optional[str]
     return encode(typ)
 
 
-TypeDecoder = Callable[[str], type]
+TypeDecoder = Callable[[str, str], type]
 
 
-def maybe_decode_type(decode: TypeDecoder, encoded: Optional[str]) -> Optional[type]:
+def maybe_decode_type(decode: TypeDecoder, filepath: str,
+                      encoded: Optional[str]) -> Optional[type]:
     if (encoded is None) or (encoded == "null"):
         return None
-    return decode(encoded)
+    return decode(filepath, encoded)
 
 
 CallTraceRowT = TypeVar("CallTraceRowT", bound="CallTraceRow")
@@ -221,9 +229,9 @@ class CallTraceRow(CallTraceThunk):
             signature=pickle.loads(self.signature),
             is_async=self.is_async,
         )
-        arg_types = arg_types_from_json(self.arg_types)
-        return_type = maybe_decode_type(type_from_json, self.return_type)
-        yield_type = maybe_decode_type(type_from_json, self.yield_type)
+        arg_types = arg_types_from_json(self.filepath, self.arg_types)
+        return_type = maybe_decode_type(type_from_json, self.filepath, self.return_type)
+        yield_type = maybe_decode_type(type_from_json, self.filepath, self.yield_type)
         return CallTrace(func, arg_types, return_type, yield_type)
 
     def __eq__(self, other: object) -> bool:
